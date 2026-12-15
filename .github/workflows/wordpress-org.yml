@@ -1,0 +1,86 @@
+name: Publish to WordPress.org
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wordpress-org-miraqlum-image-optimizer
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'miraqlum/miraqlum-image-optimizer' &&
+      !github.event.release.prerelease && !github.event.release.draft &&
+      github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: wordpress-org
+    outputs:
+      pending: ${{ steps.probe.outputs.pending }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Match the published release, reviewed main history and exact tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e --arg tag "$TAG" --arg id "$RELEASE_ID" \
+            '.tag_name==$tag and (.id|tostring)==$id and (.draft|not) and (.prerelease|not) and (.assets|length)==3'
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release" --pattern 'miraqlum-image-optimizer.*.zip*'
+          if ! command -v svn >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends subversion
+          fi
+          python3 -I tools/wordpress_org.py check "$TAG" "$RUNNER_TEMP/release"
+      - name: Publish one revision and verify both SVN exports
+        env:
+          SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
+        run: python3 -I tools/wordpress_org.py publish "$TAG" "$RUNNER_TEMP/release"
+      - name: Check native distribution or record propagation delay
+        id: probe
+        run: |
+          rc=0
+          python3 -I tools/verify_distribution.py "$TAG" dist/*.zip || rc=$?
+          if [ "$rc" = 75 ]; then
+            echo 'pending=true' >> "$GITHUB_OUTPUT"
+            echo 'SVN verified. Awaiting Directory distribution. Check committer email if confirmation is enabled or a review blocks delivery.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            exit "$rc"
+          fi
+
+  distribution:
+    needs: publish
+    if: needs.publish.outputs.pending == 'true'
+    environment: wordpress-org-propagation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the Directory ZIP and a native upgrade from the previous release
+        run: |
+          python3 -I tools/build.py --version "${TAG#v}"
+          for attempt in {1..13}; do
+            rc=0
+            python3 -I tools/verify_distribution.py "$TAG" dist/*.zip || rc=$?
+            if [ "$rc" != 75 ]; then exit "$rc"; fi
+            if [ "$attempt" != 13 ]; then sleep 300; fi
+          done
+          echo "::error::Distribution still pending. Inspect WordPress.org release management and committer mail. Re-run this failed job after clearance."
+          exit 1

@@ -1,4 +1,4 @@
-name: Check and package (dry run)
+name: Test, package and draft
 on:
   pull_request:
   push:
@@ -43,6 +43,15 @@ jobs:
           cd dist
           sha256sum --check "$RUNNER_TEMP/first.sha256"
           unzip -t *.zip
+      - name: Exercise local SVN publication and update verification
+        if: matrix.php == '8.3'
+        run: |
+          if ! command -v svnadmin >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends subversion
+          fi
+          python3 -I tests/test_release.py
+          python3 -I tests/test_distribution.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.php == '8.3'
         with:
@@ -53,3 +62,47 @@ jobs:
             dist/*.zip.files.txt
           if-no-files-found: error
           retention-days: 14
+
+  draft:
+    needs: check
+    if: >-
+      github.repository == 'miraqlum/miraqlum-image-optimizer' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: optimizer-release-draft
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare the verified package
+        run: |
+          python3 -I tools/build.py
+          mkdir "$RUNNER_TEMP/assets"
+          cp dist/*.zip* "$RUNNER_TEMP/assets/"
+          version=$(sed -n 's/^Stable tag: //p' readme.txt)
+          python3 -I tools/wordpress_org.py check "v$version" "$RUNNER_TEMP/assets"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+      - name: Create a draft only, without modifying an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/tags"
+          if grep -Fxq "$TAG" "$RUNNER_TEMP/tags"; then
+            echo "::notice::Release or draft already exists. No assets changed."
+            exit 0
+          fi
+          git ls-remote --tags origin "refs/tags/$TAG" > "$RUNNER_TEMP/tag"
+          test ! -s "$RUNNER_TEMP/tag"
+          {
+            awk -v marker="= ${TAG#v} =" '$0==marker{active=1; next} active && /^=/{exit} active{print}' readme.txt
+            echo
+            echo "Source commit: $GITHUB_SHA"
+            echo "SHA-256: $(cut -d' ' -f1 dist/*.zip.sha256)"
+          } > "$RUNNER_TEMP/notes"
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "MiraQlum Image Optimizer ${TAG#v}" \
+            --notes-file "$RUNNER_TEMP/notes" "$RUNNER_TEMP/assets/"*
