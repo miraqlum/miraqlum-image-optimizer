@@ -1,22 +1,35 @@
-# Release procedure
+# Releasing MiraQlum Image Optimizer
 
-The WordPress.org directory is the update channel. GitHub only builds a candidate.
-The workflow reads repository contents and has no SVN or GitHub release step.
-There is no need to supply credentials for a dry run.
+## One publication action
 
-## Build and inspect
+1. In a reviewed PR, bump the plugin header, VERSION, WordPress readme stable tag and newest changelog entry. Retain the previous version as the second entry. Update the README and test mixed uploads, fallback privacy messages and Plugin Check on the candidate. Keep private evidence outside Git.
+2. Merge to main after both PHP jobs pass. The main workflow builds the ZIP, SHA-256 sidecar and file manifest, stages a read-only SVN rehearsal, and creates a **draft** targeting that commit. It never replaces existing assets. To retry draft creation, run **Test, package and draft** on main with the expected version.
+3. Review the draft target, release notes, three attachments and checksum against CI. After owner approval, publish that stable GitHub Release as the latest release. Do not select prerelease. This is the only publication action. A tag push alone does not deploy.
 
-1. Check out the reviewed commit of `miraqlum/miraqlum-image-optimizer` in a clean tree with LF line endings. Record its full SHA. Verify the PHP plugin header, runtime constant, WordPress readme stable tag and changelog use the intended version.
-2. Run `php -l miraqlum-image-optimizer.php` and `php tests/regression.php` with GD and EXIF enabled. Test a clean WordPress install with Plugin Check, then upload a mixed batch via the Media Library and REST. Confirm MIME, extension, attachment readback, privacy warning on fallback and a rejected invalid image. Confirm new uploads work without prompts. Keep private test evidence outside Git.
-3. Run `python3 tools/build.py --version 0.7.0` with Python 3.9+ (substitute the approved version for later releases). The script uses a runtime allowlist, fixed ZIP timestamps, file modes and ordering. The package excludes development files, checksums and test data. Review `dist/*.zip.files.txt` against the commit. In `dist`, use `sha256sum -c *.zip.sha256` or compare PowerShell `Get-FileHash *.zip` with the sidecar. Unpack a fresh copy, install it in a test site, and repeat the upload smoke test.
-4. Review the matching Actions run. Pull requests and pushes to main or codex branches run the same dry run. Once the workflow is on the default branch, it can also be started manually on the selected ref with the expected version. Verify the run SHA, both PHP jobs and the inner plugin ZIP digest against the local build. The outer GitHub artifact is a transport archive.
+## What runs
 
-## Separate publication decision
+The published event checks the repository, latest release ID, stable vX.Y.Z tag, main ancestry and tagged files. It rebuilds and compares all three assets byte for byte. Only the SVN step receives SVN_PASSWORD from this repository's wordpress-org environment (tag pattern v*.*.*). The WordPress.org committer is miraqlum. Never rotate a shared account credential as part of a routine deployment.
 
-Stop here until the owner approves the exact version, commit and build digest. Never reuse another project's credentials. For a future deployment, verify the release account has commit access specifically to `https://plugins.svn.wordpress.org/miraqlum-image-optimizer/`. If automation is enabled in a separate reviewed change, restrict credentials to a protected environment in this repository (`MQIO_SVN_USERNAME` and `MQIO_SVN_PASSWORD`). Do not print their values.
+The publisher checks the previous tag and trunk, then commits only trunk and tags/X.Y.Z under https://plugins.svn.wordpress.org/miraqlum-image-optimizer/ together. The root Directory artwork and historical tags stay untouched. It verifies both exports at the committed revision. The WordPress.org service handles updates. No custom updater runs in the plugin.
 
-After approval, check the current stable tag and confirm the intended SVN tag is unused. In a fresh checkout of that slug only, compare the verified ZIP contents with trunk. Stage only the runtime tree under trunk and an identical new tags/<version> copy. Keep the plugin's runtime assets inside those trees. Leave top-level directory artwork unchanged unless separately approved. Inspect the complete SVN diff, including deletions, and commit both paths together. Complete WordPress.org release confirmation if required. Verify the new directory version, downloaded files and a native upgrade on a test site. Record SVN revision and hashes. The directory may regenerate ZIP metadata, so compare extracted file hashes as well.
+The verifier checks Directory metadata, the native update offer for the previous version and every extracted package file. If distribution is pending, the secret-free wordpress-org-propagation environment waits 375 minutes before another check, then retries every five minutes for up to an hour. This accommodates the [WordPress.org security review](https://make.wordpress.org/plugins/2026/09/09/automated-security-review-for-plugin-releases/). The wait timer is a GitHub environment setting. A missing timer starts retries early.
 
 ## Recovery
 
-Before a test update, retain the previous plugin ZIP, activation state and plugin settings. On regression, replace only this plugin with that ZIP and restore its settings and prior activation state. Verify upload and attachment readback. Remove only identified test uploads. A rollback does not undo media changes or remove metadata from earlier uploads. For a published regression, prepare a reviewed higher patch version from the last known good source and seek separate approval. Never rewrite a published tag.
+- Draft already exists or release assets differ? Inspect the target and files. Never publish a stale draft. An authorized maintainer can discard an unpublished draft and rerun preparation on the intended main commit. Never move a published tag.
+- SVN error? Inspect the release run and both SVN paths before retrying. Re-run the failed job on the original release event. Identical existing tags and trunk are verified without another commit. Divergence, a newer version or unrecognized trunk changes stop the job.
+- Distribution pending? Review committer email and [Advanced View](https://wordpress.org/plugins/miraqlum-image-optimizer/advanced/). If [Release Confirmation](https://developer.wordpress.org/plugins/wordpress-org/release-confirmation-emails/) is enabled, a committer must confirm using the emailed link. Resolve any review hold with WordPress.org. Re-run only the failed distribution job. Do not republish to bypass a hold.
+- For a regression after publication issue a higher, reviewed patch version. On a test site reinstall the previous ZIP and verify that settings and uploads still work. Existing media is not reverted.
+
+## Local checks
+
+With PHP GD/EXIF, Python 3.9+, Git and Subversion installed, start from a clean checkout and empty dist directory.
+
+```sh
+php tests/regression.php
+python3 -I tools/build.py
+python3 -I tests/test_release.py
+python3 -I tests/test_distribution.py
+```
+
+The SVN test creates a disposable file repository. For a live read-only rehearsal copy the three release assets into a separate directory and run `python3 -I tools/wordpress_org.py check vX.Y.Z /path/to/assets`. To inspect propagation run `python3 -I tools/verify_distribution.py vX.Y.Z dist/*.zip`. Exit 75 means pending, 1 means verification failed.
