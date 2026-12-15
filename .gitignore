@@ -1,0 +1,11 @@
+/dist/
+/private/
+/fixtures/originals/
+/fixtures/manifest.json
+*.zip
+*.log
+*.env
+.env.*
+*.pem
+*.key
+__pycache__/

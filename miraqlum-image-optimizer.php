@@ -2,7 +2,7 @@
 /**
  * Plugin Name: MiraQlum Image Optimizer
  * Description: Verification-first image preparation for new uploads: conversion, resizing, privacy metadata cleanup, sRGB normalization and output checks.
- * Version: 0.6.5
+ * Version: 0.7.0
  * Requires at least: 6.7
  * Requires PHP: 7.4
  * Author: Márkus Péter
@@ -16,12 +16,15 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class MiraQlum_Image_Optimizer {
-	const VERSION    = '0.6.5';
+	const VERSION    = '0.7.0';
 	const OPTION_KEY = 'mqio_settings';
 	const META_REPORT = '_mqio_process_report';
 
 	private static $instance = null;
 	private $pending_report = null;
+	private $corrected = false;
+	private $temporary = '';
+	private $report_path = '';
 
 	public static function instance() {
 		if ( null === self::$instance ) {
@@ -91,7 +94,7 @@ final class MiraQlum_Image_Optimizer {
 			'jfif_webp'       => 1,
 			'heic_webp'       => 1,
 			'tiff_webp'       => 1,
-			'png_mode'        => 'ask',
+			'png_mode'        => 'keep',
 			'privacy_cleanup' => 1,
 			'max_pixels'      => 120000000,
 			'max_input_mb'    => 50,
@@ -101,7 +104,11 @@ final class MiraQlum_Image_Optimizer {
 
 	private function settings() {
 		$saved = get_option( self::OPTION_KEY, array() );
-		return wp_parse_args( is_array( $saved ) ? $saved : array(), self::defaults() );
+		$settings = wp_parse_args( is_array( $saved ) ? $saved : array(), self::defaults() );
+		if ( 'webp' !== $settings['png_mode'] ) {
+			$settings['png_mode'] = 'keep';
+		}
+		return $settings;
 	}
 
 	private function is_enabled() {
@@ -138,9 +145,9 @@ final class MiraQlum_Image_Optimizer {
 		$suffix = sanitize_title( wp_unslash( (string) ( $input['suffix'] ?? '' ) ) );
 		$out['suffix'] = substr( $suffix, 0, 64 );
 
-		$allowed_png_modes = array( 'ask', 'keep', 'webp' );
-		$png_mode = sanitize_key( (string) ( $input['png_mode'] ?? 'ask' ) );
-		$out['png_mode'] = in_array( $png_mode, $allowed_png_modes, true ) ? $png_mode : 'ask';
+		$allowed_png_modes = array( 'keep', 'webp' );
+		$png_mode = sanitize_key( (string) ( $input['png_mode'] ?? 'keep' ) );
+		$out['png_mode'] = in_array( $png_mode, $allowed_png_modes, true ) ? $png_mode : 'keep';
 
 		return $out;
 	}
@@ -160,27 +167,9 @@ final class MiraQlum_Image_Optimizer {
 			return;
 		}
 
-		wp_enqueue_script(
-			'mqio-admin',
-			plugins_url( 'assets/admin.js', __FILE__ ),
-			array( 'jquery', 'plupload' ),
-			self::VERSION,
-			true
-		);
-
-		$s = $this->settings();
-		wp_localize_script(
-			'mqio-admin',
-			'MQIO',
-			array(
-				'enabled'   => ! empty( $s['enabled'] ),
-				'pngMode'   => $s['png_mode'],
-				'suffix'    => $s['suffix'],
-				'askSingle' => __( 'PNG image selected. OK: Convert to WebP. Cancel: Keep PNG.', 'miraqlum-image-optimizer' ),
-				/* translators: %d: number of PNG images selected for upload. */
-				'askBatch'  => __( 'You are uploading %d PNG images. OK: Convert all to WebP. Cancel: Keep all as PNG.', 'miraqlum-image-optimizer' ),
-			)
-		);
+		if ( $this->is_enabled() ) {
+			wp_enqueue_script( 'mqio-admin', plugins_url( 'assets/admin.js', __FILE__ ), array( 'jquery' ), self::VERSION, true );
+		}
 
 		if ( 'settings_page_miraqlum-image-optimizer' === $hook ) {
 			wp_enqueue_style(
@@ -251,9 +240,9 @@ final class MiraQlum_Image_Optimizer {
 					<tr><th scope="row">JFIF</th><td><label><input type="checkbox" name="<?php echo esc_attr( self::OPTION_KEY ); ?>[jfif_webp]" value="1" <?php checked( $s['jfif_webp'], 1 ); ?>> <?php esc_html_e( 'allow + automatic WebP', 'miraqlum-image-optimizer' ); ?></label></td></tr>
 					<tr><th scope="row">HEIC / HEIF / Canon HIF</th><td><label><input type="checkbox" name="<?php echo esc_attr( self::OPTION_KEY ); ?>[heic_webp]" value="1" <?php checked( $s['heic_webp'], 1 ); ?>> <?php esc_html_e( 'automatic WebP', 'miraqlum-image-optimizer' ); ?></label><br><label><input type="checkbox" name="<?php echo esc_attr( self::OPTION_KEY ); ?>[remove_heic_source]" value="1" <?php checked( $s['remove_heic_source'], 1 ); ?>> <?php esc_html_e( 'Delete the original HEIC/HEIF companion file retained by WordPress 7.1', 'miraqlum-image-optimizer' ); ?></label></td></tr>
 					<tr><th scope="row">TIFF / TIF</th><td><label><input type="checkbox" name="<?php echo esc_attr( self::OPTION_KEY ); ?>[tiff_webp]" value="1" <?php checked( $s['tiff_webp'], 1 ); ?>> <?php esc_html_e( 'automatic WebP', 'miraqlum-image-optimizer' ); ?></label><p class="description"><?php esc_html_e( 'For TIFF images received from photographers and designers. RAW (CR2/CR3) processing is still not part of the plugin v1 branch.', 'miraqlum-image-optimizer' ); ?></p></td></tr>
-					<tr><th scope="row"><?php esc_html_e( 'PNG handling', 'miraqlum-image-optimizer' ); ?></th><td><select name="<?php echo esc_attr( self::OPTION_KEY ); ?>[png_mode]"><option value="ask" <?php selected( $s['png_mode'], 'ask' ); ?>><?php esc_html_e( 'Ask during upload', 'miraqlum-image-optimizer' ); ?></option><option value="keep" <?php selected( $s['png_mode'], 'keep' ); ?>><?php esc_html_e( 'Always keep PNG', 'miraqlum-image-optimizer' ); ?></option><option value="webp" <?php selected( $s['png_mode'], 'webp' ); ?>><?php esc_html_e( 'Always WebP', 'miraqlum-image-optimizer' ); ?></option></select><p class="description"><?php esc_html_e( 'In “Ask during upload” mode, the classic WordPress media uploader shows a simple choice. On other upload paths the safe fallback is to keep PNG.', 'miraqlum-image-optimizer' ); ?></p></td></tr>
+					<tr><th scope="row"><?php esc_html_e( 'PNG handling', 'miraqlum-image-optimizer' ); ?></th><td><select name="<?php echo esc_attr( self::OPTION_KEY ); ?>[png_mode]"><option value="keep" <?php selected( $s['png_mode'], 'keep' ); ?>><?php esc_html_e( 'Always keep PNG', 'miraqlum-image-optimizer' ); ?></option><option value="webp" <?php selected( $s['png_mode'], 'webp' ); ?>><?php esc_html_e( 'Try WebP', 'miraqlum-image-optimizer' ); ?></option></select><p class="description"><?php esc_html_e( 'This setting applies without prompts. Previous interactive settings keep PNG.', 'miraqlum-image-optimizer' ); ?></p></td></tr>
 					<tr><th scope="row"><?php esc_html_e( 'Privacy metadata cleanup', 'miraqlum-image-optimizer' ); ?></th><td><label><input type="checkbox" name="<?php echo esc_attr( self::OPTION_KEY ); ?>[privacy_cleanup]" value="1" <?php checked( $s['privacy_cleanup'], 1 ); ?>> <?php esc_html_e( 'Remove EXIF/GPS/IPTC/XMP and other personal metadata + verify the output', 'miraqlum-image-optimizer' ); ?></label></td></tr>
-					<tr><th scope="row"><?php esc_html_e( 'Color management', 'miraqlum-image-optimizer' ); ?></th><td><strong><?php esc_html_e( 'Automatic sRGB normalization: always active.', 'miraqlum-image-optimizer' ); ?></strong><p class="description"><?php esc_html_e( 'With Imagick, the plugin normalizes output using the bundled standard sRGB ICC profile and then restores only this safe color profile. In GD-only environments it automatically accepts only sRGB/ICC-free input; with an unknown non-sRGB ICC profile it fails closed to prevent color shifts.', 'miraqlum-image-optimizer' ); ?></p></td></tr>
+					<tr><th scope="row"><?php esc_html_e( 'Color management', 'miraqlum-image-optimizer' ); ?></th><td><strong><?php esc_html_e( 'Only verified conversions replace the original.', 'miraqlum-image-optimizer' ); ?></strong><p class="description"><?php esc_html_e( 'With Imagick, the plugin normalizes output using the bundled standard sRGB ICC profile and then restores only this safe color profile. In GD-only environments it automatically accepts only sRGB/ICC-free input; with an unknown non-sRGB ICC profile it keeps the original. If optimization is skipped, public files may retain EXIF, GPS, IPTC and XMP data. Check sensitive files before uploading.', 'miraqlum-image-optimizer' ); ?></p></td></tr>
 					<tr><th scope="row"><?php esc_html_e( 'Security pixel limit', 'miraqlum-image-optimizer' ); ?></th><td><input type="number" min="20000000" max="250000000" step="1000000" name="<?php echo esc_attr( self::OPTION_KEY ); ?>[max_pixels]" value="<?php echo esc_attr( $s['max_pixels'] ); ?>"> pixel <span class="description"><?php esc_html_e( 'Default: 120 MP', 'miraqlum-image-optimizer' ); ?></span></td></tr>
 					<tr><th scope="row"><?php esc_html_e( 'Security input file-size limit', 'miraqlum-image-optimizer' ); ?></th><td><input type="number" min="5" max="200" name="<?php echo esc_attr( self::OPTION_KEY ); ?>[max_input_mb]" value="<?php echo esc_attr( $s['max_input_mb'] ); ?>"> MB</td></tr>
 				</table>
@@ -319,7 +308,8 @@ final class MiraQlum_Image_Optimizer {
 	}
 
 	public function prefilter_upload( $file ) {
-		if ( ! $this->is_enabled() || $this->is_companion_upload() ) {
+		$this->corrected = false;
+		if ( ! empty( $file['error'] ) || ! $this->is_enabled() ) {
 			return $file;
 		}
 
@@ -339,7 +329,7 @@ final class MiraQlum_Image_Optimizer {
 			return $file; // This plugin only handles its own allowlist; WordPress handles everything else.
 		}
 
-		if ( $size > (int) $s['max_input_mb'] * MB_IN_BYTES ) {
+		if ( ! $tmp || ! is_file( $tmp ) || max( $size, wp_filesize( $tmp ) ) > (int) $s['max_input_mb'] * MB_IN_BYTES ) {
 			/* translators: %d: maximum allowed input file size in megabytes. */
 			$file['error'] = sprintf( __( 'The image is larger than the MiraQlum security limit (%d MB).', 'miraqlum-image-optimizer' ), (int) $s['max_input_mb'] );
 			return $file;
@@ -347,9 +337,22 @@ final class MiraQlum_Image_Optimizer {
 
 		$detected = $this->detect_mime( $tmp );
 		if ( ! $this->mime_matches_extension( $detected, $ext ) ) {
-			$file['error'] = __( 'The file extension does not match the actual image type, so the upload was stopped for security reasons.', 'miraqlum-image-optimizer' );
+			$canonical = array( 'image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif' );
+			if ( ! isset( $canonical[ $detected ] ) ) {
+				$file['error'] = __( 'Unrecognized image or invalid image extension.', 'miraqlum-image-optimizer' );
+				return $file;
+			}
+			$ext = $canonical[ $detected ];
+			$name = pathinfo( wp_basename( $name ), PATHINFO_FILENAME ) . '.' . $ext;
+			$file['name'] = $name;
+			$this->corrected = true;
+		}
+		$allowed = wp_check_filetype( $name, get_allowed_mime_types() );
+		if ( empty( $allowed['type'] ) || ! $this->mime_matches_extension( $allowed['type'], $ext ) ) {
+			$file['error'] = __( 'This image format is not allowed for this upload.', 'miraqlum-image-optimizer' );
 			return $file;
 		}
+		$file['type'] = $detected;
 
 		$dimensions = @wp_getimagesize( $tmp );
 		$dimension_required = in_array( $ext, array( 'jpg', 'jpeg', 'jfif', 'png', 'webp', 'gif', 'tif', 'tiff' ), true );
@@ -365,6 +368,11 @@ final class MiraQlum_Image_Optimizer {
 				$file['error'] = __( 'The image dimensions/pixel count are too large for safe processing.', 'miraqlum-image-optimizer' );
 				return $file;
 			}
+		}
+
+		if ( ! $this->valid_container( $tmp, $detected ) ) {
+			$file['error'] = __( 'The image is incomplete or has invalid container data.', 'miraqlum-image-optimizer' );
+			return $file;
 		}
 
 		// Client-side sub-size uploads keep the names WordPress generated.
@@ -430,18 +438,44 @@ final class MiraQlum_Image_Optimizer {
 	}
 
 
-	private function requested_png_mode() {
-		$s = $this->settings();
-		if ( 'ask' !== $s['png_mode'] ) {
-			return $s['png_mode'];
+	private function valid_container( $path, $mime, &$animated = false ) {
+		$check = array( 'parser_ok' => true, 'icc' => false );
+		if ( 'image/webp' === $mime ) {
+			$this->inspect_webp_chunks( $path, $check );
+		} elseif ( 'image/png' === $mime ) {
+			$this->inspect_png_chunks( $path, $check );
+		} elseif ( 'image/jpeg' === $mime ) {
+			$this->inspect_jpeg_segments( $path, $check );
+		} elseif ( 'image/gif' === $mime ) {
+			$animated = $this->is_animated_gif( $path );
 		}
-		if ( isset( $_REQUEST['mqio_png_mode'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			$mode = sanitize_key( wp_unslash( $_REQUEST['mqio_png_mode'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			if ( in_array( $mode, array( 'keep', 'webp' ), true ) ) {
-				return $mode;
-			}
+		$animated = $animated || ! empty( $check['animated'] );
+		$ends = array( 'image/jpeg' => "\xff\xd9", 'image/gif' => ';', 'image/png' => "\x00\x00\x00\x00IEND\xae\x42\x60\x82" );
+		if ( isset( $ends[ $mime ] ) ) {
+			$end = $ends[ $mime ];
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Read only the fixed-length trailer.
+			return $check['parser_ok'] && file_get_contents( $path, false, null, -strlen( $end ) ) === $end;
 		}
-		return 'keep';
+		return $check['parser_ok'];
+	}
+
+	private function keep_original( $upload, $reason ) {
+		$bytes = (int) wp_filesize( $upload['file'] );
+		$this->report_path = $upload['file'];
+		$this->pending_report = array(
+			'optimization_status' => 'no_savings' === $reason ? 'not_needed' : 'skipped',
+			'reason'              => $reason,
+			'filename_corrected'  => $this->corrected,
+			'privacy_status'      => 'unverified',
+			'privacy_verified'    => false,
+			'srgb_verified'       => false,
+			'original_bytes'      => $bytes,
+			'final_bytes'         => $bytes,
+			'input_mime'          => $upload['type'],
+			'output_mime'         => $upload['type'],
+			'processed_at'        => current_time( 'mysql' ),
+		);
+		return $upload;
 	}
 
 	public function process_uploaded_file( $upload, $context ) {
@@ -460,110 +494,98 @@ final class MiraQlum_Image_Optimizer {
 			return $upload;
 		}
 
-		if ( 'image/gif' === $mime && $this->is_animated_gif( $file ) ) {
-			// Animated GIF is deliberately left untouched so animation cannot be lost.
-			return $upload;
+		$this->pending_report = null;
+		$animated = false;
+		if ( ! $this->valid_container( $file, $mime, $animated ) || ! $this->mime_matches_extension( $mime, strtolower( pathinfo( $file, PATHINFO_EXTENSION ) ) ) ) {
+			wp_delete_file( $file );
+			return array( 'error' => __( 'Invalid image container or extension.', 'miraqlum-image-optimizer' ) );
 		}
+		try {
+			$editor = wp_get_image_editor( $file );
+		} catch ( Throwable $error ) {
+			$editor = false;
+		}
+		if ( ! $editor || is_wp_error( $editor ) ) {
+			wp_delete_file( $file );
+			return array( 'error' => __( 'This server cannot safely decode the image. Check the file or use another format.', 'miraqlum-image-optimizer' ) );
+		}
+		if ( $animated ) {
+			return $this->keep_original( $upload, 'animation' );
+		}
+		try {
+			return $this->optimize( $upload, $mime, $editor );
+		} catch ( Throwable $error ) {
+			return $this->keep_original( $upload, 'processing' );
+		} finally {
+			if ( $this->temporary && is_file( $this->temporary ) ) {
+				wp_delete_file( $this->temporary );
+			}
+			$this->temporary = '';
+		}
+	}
 
+	private function optimize( $upload, $mime, $editor ) {
+		$file = $upload['file'];
 		$s = $this->settings();
 		$target_mime = $mime;
-		$png_requested_webp = false;
 		if ( 'image/jpeg' === $mime && ! empty( $s['jpeg_webp'] ) ) {
 			$target_mime = 'image/webp';
 		} elseif ( in_array( $mime, array( 'image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence' ), true ) && ! empty( $s['heic_webp'] ) ) {
 			$target_mime = 'image/webp';
-		} elseif ( 'image/png' === $mime && 'webp' === $this->requested_png_mode() ) {
+		} elseif ( 'image/png' === $mime && 'webp' === $s['png_mode'] ) {
 			$target_mime = 'image/webp';
-			$png_requested_webp = true;
 		} elseif ( 'image/gif' === $mime ) {
 			$target_mime = 'image/webp';
 		} elseif ( in_array( $mime, array( 'image/tiff', 'image/x-tiff' ), true ) && ! empty( $s['tiff_webp'] ) ) {
 			$target_mime = 'image/webp';
 		} elseif ( in_array( $mime, array( 'image/tiff', 'image/x-tiff' ), true ) ) {
-			return $upload;
+			return $this->keep_original( $upload, 'settings' );
 		}
 
 		$original_bytes = (int) wp_filesize( $file );
+		if ( ! in_array( $target_mime, get_allowed_mime_types(), true ) || ! wp_image_editor_supports( array( 'mime_type' => $target_mime ) ) ) {
+			return $this->keep_original( $upload, 'codec' );
+		}
 		$source_color = $this->inspect_source_color_profile( $file, $mime );
-		$render = $this->render_output_file( $file, $mime, $target_mime, $s );
+		$render = $this->render_output_file( $file, $mime, $target_mime, $s, $editor );
 		if ( is_wp_error( $render ) ) {
-			wp_delete_file( $file );
-			return array( 'error' => $render->get_error_message() );
+			return $this->keep_original( $upload, $render->get_error_code() );
 		}
-
-		$final_path = $render['path'];
 		$final_mime = $target_mime;
-		$size_guard_triggered = false;
-
-		// PNG -> WebP is optional. If WebP would not save bytes, keep a freshly re-encoded PNG instead.
-		if ( $png_requested_webp && (int) wp_filesize( $final_path ) >= $original_bytes ) {
-			wp_delete_file( $final_path );
-			$fallback = $this->render_output_file( $file, $mime, 'image/png', $s );
-			if ( is_wp_error( $fallback ) ) {
-				wp_delete_file( $file );
-				return array( 'error' => __( 'PNG to WebP conversion did not reduce file size, and the safe PNG fallback also failed.', 'miraqlum-image-optimizer' ) );
-			}
-			$render = $fallback;
-			$final_path = $fallback['path'];
-			$final_mime = 'image/png';
-			$size_guard_triggered = true;
-		}
-
-		$finalize = $this->finalize_color_and_privacy( $final_path, $final_mime, $source_color, $s );
+		$temp = $this->temporary;
+		$finalize = $this->finalize_color_and_privacy( $temp, $final_mime, $source_color, $s );
 		if ( is_wp_error( $finalize ) ) {
-			wp_delete_file( $final_path );
-			if ( is_file( $file ) ) {
-				wp_delete_file( $file );
-			}
-			return array( 'error' => $finalize->get_error_message() );
+			return $this->keep_original( $upload, $finalize->get_error_code() );
 		}
-
-		$verification = $this->verify_output_metadata( $final_path, $final_mime );
+		clearstatcache( true, $temp );
+		$verification = $this->verify_output_metadata( $temp, $final_mime );
 		if ( ! empty( $s['privacy_cleanup'] ) && empty( $verification['clean'] ) ) {
-			wp_delete_file( $final_path );
-			if ( is_file( $file ) ) {
-				wp_delete_file( $file );
-			}
-			return array( 'error' => __( 'The image was created, but privacy metadata cleanup could not be verified. For security reasons the file was not added to the Media Library.', 'miraqlum-image-optimizer' ) );
+			return $this->keep_original( $upload, 'privacy' );
 		}
-		if ( empty( $finalize['srgb_verified'] ) ) {
-			wp_delete_file( $final_path );
-			if ( is_file( $file ) ) {
-				wp_delete_file( $file );
-			}
-			return array( 'error' => __( 'Safe sRGB normalization of the image color space could not be verified. The file was not added to the Media Library.', 'miraqlum-image-optimizer' ) );
+		if ( empty( $finalize['srgb_verified'] ) || ( class_exists( 'Imagick' ) && empty( $verification['standard_srgb_icc'] ) ) ) {
+			return $this->keep_original( $upload, 'mqio_color' );
 		}
-
-		$validated_mime = $this->detect_mime( $final_path );
-		if ( $validated_mime !== $final_mime || wp_filesize( $final_path ) <= 0 ) {
-			wp_delete_file( $final_path );
-			if ( is_file( $file ) ) {
-				wp_delete_file( $file );
-			}
-			return array( 'error' => __( 'Final file-type verification of the generated image failed.', 'miraqlum-image-optimizer' ) );
+		$expected = $editor->get_size();
+		$actual = wp_getimagesize( $temp );
+		if ( $this->detect_mime( $temp ) !== $final_mime || ! $actual || $actual[0] !== $expected['width'] || $actual[1] !== $expected['height'] ||
+			! $this->valid_container( $temp, $final_mime ) || is_wp_error( wp_get_image_editor( $temp ) ) ) {
+			return $this->keep_original( $upload, 'verification' );
 		}
-
-		// Delete source only after the new file is written, privacy-checked and MIME-validated.
-		if ( wp_normalize_path( $final_path ) !== wp_normalize_path( $file ) && is_file( $file ) ) {
-			wp_delete_file( $file );
+		if ( wp_filesize( $temp ) >= $original_bytes ) {
+			return $this->keep_original( $upload, 'no_savings' );
 		}
-
-		// Same-format re-encoding (PNG->PNG, WebP->WebP, etc.) uses a temporary sibling,
-		// then restores the clean output to the intended original filename.
-		if ( ! empty( $render['replace_source'] ) && ! empty( $render['desired_path'] ) ) {
-			$desired_path = (string) $render['desired_path'];
-			if ( ! is_file( $desired_path ) && @rename( $final_path, $desired_path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.rename_rename -- Atomic same-directory rename; validated fallback path remains usable if rename fails.
-				$final_path = $desired_path;
-			}
-		}
-
+		$final_path = $render['desired_path'];
 		$upload_dir = wp_get_upload_dir();
 		$relative = ltrim( str_replace( wp_normalize_path( $upload_dir['basedir'] ), '', wp_normalize_path( $final_path ) ), '/' );
 		$final_url = trailingslashit( $upload_dir['baseurl'] ) . str_replace( '%2F', '/', rawurlencode( $relative ) );
 
-		$this->pending_report = array(
+		$report = array(
+			'optimization_status' => 'optimized',
+			'reason'              => '',
+			'filename_corrected'  => $this->corrected,
+			'privacy_status'      => ! empty( $s['privacy_cleanup'] ) ? 'verified' : 'disabled',
 			'original_bytes'       => $original_bytes,
-			'final_bytes'          => (int) wp_filesize( $final_path ),
+			'final_bytes'          => (int) wp_filesize( $temp ),
 			'input_mime'           => $mime,
 			'output_mime'          => $final_mime,
 			'privacy_requested'    => ! empty( $s['privacy_cleanup'] ),
@@ -577,28 +599,38 @@ final class MiraQlum_Image_Optimizer {
 			'srgb_verified'        => ! empty( $finalize['srgb_verified'] ),
 			'standard_srgb_icc'    => ! empty( $verification['standard_srgb_icc'] ),
 			'color_profile'        => isset( $finalize['color_profile'] ) ? sanitize_text_field( $finalize['color_profile'] ) : ( isset( $verification['color_profile'] ) ? sanitize_text_field( $verification['color_profile'] ) : 'ismeretlen' ),
-			'size_guard_triggered' => $size_guard_triggered,
+			'size_guard_triggered' => false,
 			'processed_at'         => current_time( 'mysql' ),
 		);
 
+		// Commit only after all fallible processing and verification have completed.
+		if ( $final_path !== $file ) {
+			$reservation = @fopen( $final_path, 'x' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Exclusive name reservation.
+			if ( ! $reservation ) {
+				return $this->keep_original( $upload, 'mqio_save' );
+			}
+			fclose( $reservation ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+
+		}
+		if ( ! @rename( $temp, $final_path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Same-directory atomic replacement.
+			if ( $final_path !== $file ) {
+				wp_delete_file( $final_path );
+			}
+			return $this->keep_original( $upload, 'mqio_save' );
+		}
+		$this->temporary = '';
+		$this->report_path = $final_path;
+		$this->pending_report = $report;
+		if ( $file !== $final_path ) {
+			wp_delete_file( $file );
+		}
 		$upload['file'] = $final_path;
 		$upload['url']  = $final_url;
 		$upload['type'] = $final_mime;
 		return $upload;
 	}
 
-	private function render_output_file( $source_file, $source_mime, $target_mime, $settings ) {
-		$editor = wp_get_image_editor( $source_file );
-		if ( is_wp_error( $editor ) ) {
-			if ( in_array( $source_mime, array( 'image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence' ), true ) ) {
-				return new WP_Error( 'mqio_heic_decode', __( 'The HEIC/HEIF/HIF image cannot be decoded through this processing path. The file was not added to the Media Library.', 'miraqlum-image-optimizer' ) );
-			}
-			if ( in_array( $source_mime, array( 'image/tiff', 'image/x-tiff' ), true ) ) {
-				return new WP_Error( 'mqio_tiff_decode', __( 'The TIFF image cannot be decoded on this server. The file was not added to the Media Library.', 'miraqlum-image-optimizer' ) );
-			}
-			return new WP_Error( 'mqio_decode', __( 'The image cannot be decoded safely on this server, so it was not added to the Media Library.', 'miraqlum-image-optimizer' ) );
-		}
-
+	private function render_output_file( $source_file, $source_mime, $target_mime, $settings, $editor ) {
 		if ( 'image/jpeg' === $source_mime ) {
 			$rotated = $editor->maybe_exif_rotate();
 			if ( is_wp_error( $rotated ) ) {
@@ -640,30 +672,14 @@ final class MiraQlum_Image_Optimizer {
 		$target_ext = isset( $ext_map[ $target_mime ] ) ? $ext_map[ $target_mime ] : strtolower( pathinfo( $source_file, PATHINFO_EXTENSION ) );
 		$dir = dirname( $source_file );
 		$stem = pathinfo( wp_basename( $source_file ), PATHINFO_FILENAME );
-		$source_ext = strtolower( pathinfo( $source_file, PATHINFO_EXTENSION ) );
-		$replace_source = ( $source_ext === $target_ext );
-		$desired_path = trailingslashit( $dir ) . sanitize_file_name( $stem . '.' . $target_ext );
-		if ( $replace_source ) {
-			$target_name = wp_unique_filename( $dir, sanitize_file_name( $stem . '-mqio-temp.' . $target_ext ) );
-		} else {
-			$target_name = wp_unique_filename( $dir, sanitize_file_name( $stem . '.' . $target_ext ) );
-		}
-		$target_path = trailingslashit( $dir ) . $target_name;
-
-		$saved = $editor->save( $target_path, $target_mime );
-		if ( is_wp_error( $saved ) || empty( $saved['path'] ) || ! is_file( $saved['path'] ) ) {
-			if ( is_file( $target_path ) ) {
-				wp_delete_file( $target_path );
-			}
+		$desired = $source_mime === $target_mime ? $source_file : trailingslashit( $dir ) . wp_unique_filename( $dir, sanitize_file_name( $stem . '.' . $target_ext ) );
+		$this->temporary = trailingslashit( $dir ) . 'mqio-' . wp_generate_uuid4() . '.' . $target_ext;
+		$saved = $editor->save( $this->temporary, $target_mime );
+		if ( is_wp_error( $saved ) || empty( $saved['path'] ) || wp_normalize_path( $saved['path'] ) !== wp_normalize_path( $this->temporary ) || ! is_file( $this->temporary ) ) {
 			return new WP_Error( 'mqio_save', __( 'Creating the optimized image failed.', 'miraqlum-image-optimizer' ) );
 		}
-		return array(
-			'path' => $saved['path'],
-			'replace_source' => $replace_source,
-			'desired_path' => $desired_path,
-		);
+		return array( 'desired_path' => $desired );
 	}
-
 
 	private function srgb_profile_path() {
 		return plugin_dir_path( __FILE__ ) . 'assets/srgb.icc';
@@ -874,7 +890,7 @@ final class MiraQlum_Image_Optimizer {
 			} else {
 				if ( ! $this->bounded_skip( $fh, $len + 4 ) ) { break; }
 			}
-			if ( 'IEND' === $type ) { break; }
+			if ( 'IEND' === $type ) { $result['parser_ok'] = 0 === $len && ftell( $fh ) === wp_filesize( $file ); break; }
 		}
 		fclose( $fh );
 		return '';
@@ -1081,6 +1097,7 @@ final class MiraQlum_Image_Optimizer {
 				break;
 			}
 
+			if ( 'ANIM' === $type || 'ANMF' === $type ) { $result['animated'] = true; }
 			if ( 'EXIF' === $type ) { $result['exif'] = true; }
 			if ( 'XMP ' === $type ) { $result['xmp'] = true; }
 			if ( 'ICCP' === $type ) {
@@ -1111,6 +1128,7 @@ final class MiraQlum_Image_Optimizer {
 			$len_data = unpack( 'Nlen', substr( $head, 0, 4 ) );
 			$len = isset( $len_data['len'] ) ? (int) $len_data['len'] : 0;
 			$type = substr( $head, 4, 4 );
+			if ( 'acTL' === $type ) { $result['animated'] = true; }
 			if ( 'eXIf' === $type ) { $result['exif'] = true; }
 			if ( in_array( $type, array( 'tEXt', 'zTXt', 'iTXt', 'tIME' ), true ) ) { $result['comments'] = true; }
 			if ( 'iCCP' === $type ) {
@@ -1120,7 +1138,7 @@ final class MiraQlum_Image_Optimizer {
 				$nul = strpos( $payload, "\x00" );
 				$profile = '';
 				if ( false !== $nul && isset( $payload[ $nul + 1 ] ) && 0 === ord( $payload[ $nul + 1 ] ) ) {
-					$decoded = function_exists( 'zlib_decode' ) ? @zlib_decode( substr( $payload, $nul + 2 ) ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+					$decoded = function_exists( 'zlib_decode' ) ? @zlib_decode( substr( $payload, $nul + 2 ), 8388608 ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 					$profile = is_string( $decoded ) ? $decoded : '';
 				}
 				$result['standard_srgb_icc'] = $this->is_bundled_srgb_profile( $profile );
@@ -1133,7 +1151,7 @@ final class MiraQlum_Image_Optimizer {
 				$result['color_profile'] = __( 'sRGB marker present', 'miraqlum-image-optimizer' );
 			}
 			if ( ! $this->bounded_skip( $fh, 4 ) ) { $result['parser_ok'] = false; break; }
-			if ( 'IEND' === $type ) { break; }
+			if ( 'IEND' === $type ) { $result['parser_ok'] = 0 === $len && ftell( $fh ) === wp_filesize( $file ); break; }
 		}
 		fclose( $fh );
 	}
@@ -1248,7 +1266,7 @@ final class MiraQlum_Image_Optimizer {
 
 		$alt_result = $this->maybe_prefill_alt_from_filename( $attachment_id );
 
-		if ( ! empty( $this->pending_report ) ) {
+		if ( ! empty( $this->pending_report ) && wp_normalize_path( get_attached_file( $attachment_id ) ) === wp_normalize_path( $this->report_path ) ) {
 			$this->pending_report['alt_prefill_status'] = $alt_result['status'];
 			$this->pending_report['alt_prefill_text'] = $alt_result['text'];
 			update_post_meta( $attachment_id, self::META_REPORT, $this->pending_report );
@@ -1327,9 +1345,36 @@ final class MiraQlum_Image_Optimizer {
 		return false;
 	}
 
+	private function status_message( $report ) {
+		$prefix = ! empty( $report['filename_corrected'] ) ? __( 'File extension corrected.', 'miraqlum-image-optimizer' ) . ' ' : '';
+		if ( 'optimized' === $report['optimization_status'] ) {
+			return $prefix . __( 'Image optimized.', 'miraqlum-image-optimizer' );
+		}
+		$reasons = array(
+			'animation'          => __( 'Animation preserved.', 'miraqlum-image-optimizer' ),
+			'settings'           => __( 'Conversion disabled.', 'miraqlum-image-optimizer' ),
+			'codec'              => __( 'Output format unavailable or disallowed.', 'miraqlum-image-optimizer' ),
+			'mqio_color_profile' => __( 'Color profile conversion unavailable.', 'miraqlum-image-optimizer' ),
+			'mqio_lcms'          => __( 'LCMS color conversion unavailable.', 'miraqlum-image-optimizer' ),
+			'mqio_color'         => __( 'Could not verify sRGB conversion.', 'miraqlum-image-optimizer' ),
+			'privacy'            => __( 'Could not verify metadata removal.', 'miraqlum-image-optimizer' ),
+			'mqio_save'          => __( 'Could not save the optimized file.', 'miraqlum-image-optimizer' ),
+			'mqio_rotate'        => __( 'Orientation correction failed.', 'miraqlum-image-optimizer' ),
+			'mqio_resize'        => __( 'Resizing failed.', 'miraqlum-image-optimizer' ),
+			'mqio_quality'       => __( 'Quality setting failed.', 'miraqlum-image-optimizer' ),
+			'verification'       => __( 'The output failed verification.', 'miraqlum-image-optimizer' ),
+			'no_savings'         => __( 'The new file was not smaller.', 'miraqlum-image-optimizer' ),
+		);
+		$reason = $reasons[ $report['reason'] ] ?? __( 'Image processing failed.', 'miraqlum-image-optimizer' );
+		return $prefix . __( 'Original kept.', 'miraqlum-image-optimizer' ) . ' ' . $reason . ' ' . __( 'Public files may still contain EXIF, GPS, IPTC or XMP data.', 'miraqlum-image-optimizer' );
+	}
+
 	public function attachment_js_data( $response, $attachment, $meta ) {
 		$report = get_post_meta( $attachment->ID, self::META_REPORT, true );
 		if ( is_array( $report ) ) {
+			if ( isset( $report['optimization_status'] ) ) {
+				$report['message'] = $this->status_message( $report );
+			}
 			$response['mqioReport'] = $report;
 		}
 		return $response;
@@ -1338,6 +1383,15 @@ final class MiraQlum_Image_Optimizer {
 	public function attachment_fields( $fields, $post ) {
 		$report = get_post_meta( $post->ID, self::META_REPORT, true );
 		if ( ! is_array( $report ) || empty( $report['final_bytes'] ) ) {
+			return $fields;
+		}
+		$message = isset( $report['optimization_status'] ) ? esc_html( $this->status_message( $report ) ) : '';
+		if ( $message && 'optimized' !== $report['optimization_status'] ) {
+			$fields['mqio_report'] = array(
+				'label' => __( 'MiraQlum optimization', 'miraqlum-image-optimizer' ),
+				'input' => 'html',
+				'html'  => '<p>' . $message . '</p>',
+			);
 			return $fields;
 		}
 		$before = size_format( (int) $report['original_bytes'], 1 );
@@ -1368,7 +1422,7 @@ final class MiraQlum_Image_Optimizer {
 		$fields['mqio_report'] = array(
 			'label' => __( 'MiraQlum optimization', 'miraqlum-image-optimizer' ),
 			'input' => 'html',
-			'html'  => '<p><strong>' . esc_html( $before . ' → ' . $after ) . '</strong> (' . esc_html( $saved_pct ) . '% ' . esc_html__( 'savings', 'miraqlum-image-optimizer' ) . ')<br>' . esc_html( $privacy_line ) . '<br>EXIF/GPS: ' . ( empty( $report['metadata_exif'] ) ? $metadata_absent : $metadata_present ) . ' · XMP: ' . ( empty( $report['metadata_xmp'] ) ? $metadata_absent : $metadata_present ) . ' · IPTC: ' . ( empty( $report['metadata_iptc'] ) ? $metadata_absent : $metadata_present ) . '<br>' . esc_html( $srgb_line ) . ' · ' . esc_html( $icc_line ) . '<br>' . esc_html__( 'Color profile:', 'miraqlum-image-optimizer' ) . ' ' . esc_html( $profile ) . ( '' !== $alt_line ? '<br>' . esc_html( $alt_line ) : '' ) . $guard . '</p>',
+			'html'  => '<p>' . $message . ' <strong>' . esc_html( $before . ' → ' . $after ) . '</strong> (' . esc_html( $saved_pct ) . '% ' . esc_html__( 'savings', 'miraqlum-image-optimizer' ) . ')<br>' . esc_html( $privacy_line ) . '<br>EXIF/GPS: ' . ( empty( $report['metadata_exif'] ) ? $metadata_absent : $metadata_present ) . ' · XMP: ' . ( empty( $report['metadata_xmp'] ) ? $metadata_absent : $metadata_present ) . ' · IPTC: ' . ( empty( $report['metadata_iptc'] ) ? $metadata_absent : $metadata_present ) . '<br>' . esc_html( $srgb_line ) . ' · ' . esc_html( $icc_line ) . '<br>' . esc_html__( 'Color profile:', 'miraqlum-image-optimizer' ) . ' ' . esc_html( $profile ) . ( '' !== $alt_line ? '<br>' . esc_html( $alt_line ) : '' ) . $guard . '</p>',
 		);
 		return $fields;
 	}

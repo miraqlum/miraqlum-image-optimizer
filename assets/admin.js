@@ -1,122 +1,49 @@
-(function (window, document, $) {
+(function ($) {
     'use strict';
-
-    if (!window.MQIO || !MQIO.enabled) {
-        return;
-    }
-
-    var patchedSettings = [];
-
-    function isPng(file) {
-        return !!file && (/\.png$/i.test(file.name || '') || file.type === 'image/png');
-    }
-
-    function choosePngMode(files) {
-        if (MQIO.pngMode !== 'ask') {
-            return;
-        }
-
-        var pngs = Array.prototype.filter.call(files || [], isPng);
-        if (!pngs.length) {
-            return;
-        }
-
-        var message = pngs.length === 1
-            ? MQIO.askSingle
-            : MQIO.askBatch.replace('%d', pngs.length);
-        var mode = window.confirm(message) ? 'webp' : 'keep';
-
-        pngs.forEach(function (file) {
-            file.__mqioPngMode = mode;
-        });
-    }
-
-    function setUploadPngMode(uploader, file) {
-        if (!uploader || !uploader.settings) {
-            return;
-        }
-        if (!uploader.settings.multipart_params) {
-            uploader.settings.multipart_params = {};
-        }
-
-        if (MQIO.pngMode === 'ask' && isPng(file)) {
-            if (!file.__mqioPngMode) {
-                file.__mqioPngMode = window.confirm(MQIO.askSingle) ? 'webp' : 'keep';
-            }
-            uploader.settings.multipart_params.mqio_png_mode = file.__mqioPngMode;
-        } else {
-            delete uploader.settings.multipart_params.mqio_png_mode;
-        }
-    }
-
-    function bindPngHandlers(uploader) {
-        if (!uploader || typeof uploader.bind !== 'function' || uploader.__mqioPngBound) {
-            return;
-        }
-        uploader.__mqioPngBound = true;
-
-        uploader.bind('FilesAdded', function (up, files) {
-            choosePngMode(files);
-        });
-
-        uploader.bind('BeforeUpload', function (up, file) {
-            setUploadPngMode(up, file);
-        });
-    }
-
-    function patchUploaderSettings(settings) {
-        if (!settings || typeof settings !== 'object' || patchedSettings.indexOf(settings) !== -1) {
-            return;
-        }
-        patchedSettings.push(settings);
-
-        var originalPreinit = settings.preinit;
-        settings.preinit = function (uploader) {
-            if (typeof originalPreinit === 'function') {
-                originalPreinit(uploader);
-            } else if (originalPreinit && typeof originalPreinit === 'object') {
-                Object.keys(originalPreinit).forEach(function (eventName) {
-                    if (typeof originalPreinit[eventName] === 'function') {
-                        uploader.bind(eventName, originalPreinit[eventName]);
-                    }
-                });
-            }
-
-            bindPngHandlers(uploader);
-        };
-    }
-
-    function patchWordPressUploaders() {
-        // Classic Media -> Add New uploader (plupload-handlers.js).
-        if (window.wpUploaderInit) {
-            patchUploaderSettings(window.wpUploaderInit);
-        }
-
-        // wp.Uploader / media modal uploaders use these defaults.
-        if (window._wpPluploadSettings && window._wpPluploadSettings.defaults) {
-            patchUploaderSettings(window._wpPluploadSettings.defaults);
-        }
-    }
-
-    // Patch before WordPress creates uploaders on DOM ready, then repeat on ready
-    // for admin screens that expose their uploader settings later in page setup.
-    patchWordPressUploaders();
-    $(patchWordPressUploaders);
-
-    // The settings page preview is deliberately simple and does not attempt
-    // to reproduce WordPress' full sanitize_file_name() implementation.
+    // Observe successful native uploads without changing the uploader or its queue.
     $(function () {
-        var $input = $('#mqio-suffix');
-        var $preview = $('#mqio-suffix-preview');
-        if ($input.length && $preview.length) {
-            $input.on('input', function () {
-                var v = String($input.val() || '')
-                    .toLowerCase()
-                    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-                    .replace(/[^a-z0-9]+/g, '-')
-                    .replace(/^-+|-+$/g, '');
-                $preview.text(v || '');
-            });
+        // Add New Media uses the short Core response and then fetches an HTML row.
+        var items = document.getElementById('media-items');
+        if (items && window.ajaxurl) {
+            new MutationObserver(function () {
+                $(items).find('.filename.new:not(.mqio-read)').each(function () {
+                    var item = $(this).addClass('mqio-read');
+                    var edit = item.find('a.edit-attachment').attr('href');
+                    var id = edit && new URL(edit, document.baseURI).searchParams.get('post');
+                    if (!id || !/^\d+$/.test(id)) {
+                        return;
+                    }
+                    $.post(window.ajaxurl, {action: 'get-attachment', id: id}).done(function (result) {
+                        var report = result && result.success && result.data.mqioReport;
+                        if (report && report.message) {
+                            $('<p role="status">').text(report.message).appendTo(item);
+                        }
+                    });
+                });
+            }).observe(items, {childList: true, subtree: true});
         }
+        var queue = window.wp && wp.Uploader && wp.Uploader.queue;
+        if (!queue) {
+            return;
+        }
+        queue.on('add', function (model) {
+            model.once('change:mqioReport', function (attachment, report) {
+                if (!report || !report.message) {
+                    return;
+                }
+                var list = $('#mqio-results');
+                if (!list.length) {
+                    list = $('<ul id="mqio-results" role="status" aria-live="polite"></ul>')
+                        .css({position: 'fixed', bottom: 100, left: '4vw', zIndex: 160001, pointerEvents: 'none',
+                            maxWidth: 'min(420px, 85vw)', maxHeight: '30vh', overflow: 'auto',
+                            background: '#fff', color: '#1d2327', boxShadow: '0 1px 8px #0003'})
+                        .appendTo(document.body);
+                }
+                var row = $('<li>').css({padding: 10, margin: 0})
+                    .text((attachment.get('filename') || attachment.get('name') || '') + ' — ' + report.message)
+                    .prependTo(list);
+                window.setTimeout(function () { row.remove(); }, 18000);
+            });
+        });
     });
-})(window, document, jQuery);
+}(jQuery));
