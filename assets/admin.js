@@ -34,7 +34,7 @@
                 var list = $('#mqio-results');
                 if (!list.length) {
                     list = $('<ul id="mqio-results" role="status" aria-live="polite"></ul>')
-                        .css({position: 'fixed', bottom: 12, right: 12, zIndex: 160001,
+                        .css({position: 'fixed', bottom: 100, left: '4vw', zIndex: 160001, pointerEvents: 'none',
                             maxWidth: 'min(420px, 85vw)', maxHeight: '30vh', overflow: 'auto',
                             background: '#fff', color: '#1d2327', boxShadow: '0 1px 8px #0003'})
                         .appendTo(document.body);
