@@ -1,0 +1,55 @@
+name: Check and package (dry run)
+on:
+  pull_request:
+  push:
+    branches: [main, 'codex/**']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Expected candidate version (x.y.z)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'miraqlum/miraqlum-image-optimizer'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ['7.4', '8.3']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: gd, exif
+          coverage: none
+      - name: PHP syntax
+        run: git ls-files -z '*.php' | xargs -0 -n1 php -l
+      - name: Upload regressions
+        run: php tests/regression.php
+      - name: Verify package and repeat build
+        env:
+          EXPECTED: ${{ inputs.version }}
+        run: |
+          python3 tools/build.py ${EXPECTED:+--version "$EXPECTED"}
+          cp dist/*.zip.sha256 "$RUNNER_TEMP/first.sha256"
+          python3 tools/build.py
+          cd dist
+          sha256sum --check "$RUNNER_TEMP/first.sha256"
+          unzip -t *.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.php == '8.3'
+        with:
+          name: miraqlum-image-optimizer-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/*.zip.files.txt
+          if-no-files-found: error
+          retention-days: 14

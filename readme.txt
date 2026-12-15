@@ -4,62 +4,57 @@ Tags: webp, image optimization, heic, metadata, privacy
 Requires at least: 6.7
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.6.5
+Stable tag: 0.7.0
 License: GPLv2 or later
 
-Turn repetitive image preparation into a verified upload-time workflow for new WordPress images.
+Prepare new images locally during upload. Resize, convert to WebP and check metadata, with a processing report in the Media Library.
 
 == Description ==
 
-MiraQlum Image Optimizer was created to remove a recurring manual step from real WordPress work: preparing every incoming image before upload. Site owners, maintainers and agencies often receive mixed image files from phones, cameras, clients or suppliers. Preparing them for the web can mean resizing, converting formats, removing privacy metadata, normalizing color handling, cleaning up filenames and optionally preparing ALT text. Repeating those steps image by image costs time and is easy to do inconsistently.
+MiraQlum Image Optimizer prepares new uploads on your WordPress server. It leaves existing Media Library items alone and requires no external image processing service.
 
-The plugin turns that repetitive preparation into a local, automatic workflow at upload time. Its value is not only compression: it is designed to make new uploads consistently web-ready while reducing manual preparation.
+Choose how to handle PNG files once in Settings. You can keep PNG or request WebP conversion. If you previously used "Ask during upload", the plugin now keeps PNG without interrupting the upload. Existing explicit choices are preserved.
+
+**Privacy warning:** A permitted original can be uploaded when optimization fails or would save no space. It may retain EXIF, GPS coordinates, IPTC, XMP or other metadata. Media URLs can be public even when a post is unpublished. Remove sensitive information before uploading if disclosure would be unacceptable.
+
+= What happens to each image? =
+
+* The plugin checks the actual image type and can correct a misleading image extension, such as a WebP file named with a .jpg extension. WordPress permissions, allowed types and safety limits still apply.
+* The plugin can resize images, adjust orientation, convert formats, clean metadata and normalize color. It verifies generated output before using it. Across all formats, a replacement must be smaller than the source.
+* When conversion or verification fails, only a validated and permitted source can continue through the normal WordPress upload process. Unsafe or invalid input can still be rejected. WordPress may apply its own image scaling and create additional sizes.
+* Open the attachment in the Media Library to see the processing report. It distinguishes an optimized image from a skipped or unnecessary conversion and indicates a corrected extension. For a retained source, do not assume that metadata was removed or that colors were normalized to sRGB.
+
+= Formats and settings =
+
+* JPEG, JFIF, PNG, WebP and static GIF processing depends on server image editor support. Animated GIFs are left alone to preserve animation.
+* HEIC, HEIF, Canon HIF and TIFF support depends on the upload path, WordPress and available server codecs. Canon CR2 and CR3 RAW files are unsupported.
+* Adjust WebP quality, maximum dimension and filename suffix. New installations derive the default suffix from the site domain.
+* Optional ALT prefill uses the final filename when the ALT field is empty. It skips generic camera and screenshot names.
+* Profile-based color conversion uses Imagick with LCMS and the bundled sRGB profile. A server with GD alone may be unable to process an image with an unfamiliar color profile.
 
 Created and maintained by Péter Márkus / MiraQlum.
 
-The approach is intentionally narrow:
-* It processes only new uploads and does not bulk-modify the existing Media Library.
-* It does not require a cloud optimization service, CDN or external image-processing API for its core workflow.
-* It is verification-first: generated output is checked for real file type, privacy metadata state and sRGB state where applicable.
-* It is fail-closed: when a safe result cannot be verified, the plugin does not silently treat the operation as successful.
-* It keeps the workflow inside WordPress instead of requiring a chain of separate converters, metadata tools and image-preparation steps.
+== Installation ==
 
-Main features:
-* JPG/JPEG -> WebP.
-* JFIF validation and conversion -> WebP.
-* HEIC/HEIF and Canon HIF -> WebP where the environment can decode them.
-* TIFF/TIF -> WebP where the WordPress image editor supports the format.
-* PNG: ask / keep PNG / convert to WebP.
-* PNG size guard: if WebP is not smaller, a freshly re-encoded PNG is kept instead.
-* WebP re-encoding and optimization.
-* Static GIF -> WebP; animated GIFs are left unchanged to preserve animation.
-* Configurable WebP quality and maximum image dimension.
-* Configurable filename suffix; on new installations the default is derived from the site domain.
-* Optional ALT prefill from the final normalized filename, only when ALT is empty, with generic camera/screenshot names skipped.
-* EXIF/GPS/IPTC/XMP and text/privacy metadata removal with output verification.
-* Mandatory sRGB normalization. With Imagick + LCMS the output is converted to the bundled standard sRGB ICC profile and only that known profile is re-embedded.
-* Real MIME validation plus input-file and pixel-count safety limits.
-* Media Library processing report so site administrators can see what happened to an upload.
+1. Install and activate MiraQlum Image Optimizer from the Plugins screen.
+2. Open Settings from the plugin row and choose your image and PNG preferences.
+3. Upload images to the Media Library. Open an attachment to review its processing report.
 
 == Languages ==
 
-The source strings are English and use the `miraqlum-image-optimizer` text domain. WordPress.org translations are managed through translate.wordpress.org and delivered through the standard WordPress language-pack system. The WordPress.org release package does not bundle PO/MO translation files.
+The source strings are English and use the `miraqlum-image-optimizer` text domain. WordPress.org translations are managed through translate.wordpress.org and delivered through the standard WordPress language-pack system. The release package contains no bundled translations.
 
 == Legal Notice ==
 
 The plugin is provided under GPLv2-or-later on an "as is" basis. Regular WordPress, database and file backups are recommended. The user/site operator is responsible for copyright, licensing, trademark, privacy, personality/publicity and other usage rights relating to uploaded or published images.
 
-== Important ==
-
-The PNG decision prompt works in the Plupload-based WordPress media uploader. On other upload paths, "ask" mode safely falls back to keeping PNG.
-
-HEIC/HEIF/Canon HIF and TIFF support depends on the browser, WordPress upload path and/or the server image editor capabilities.
-
-Canon CR2/CR3 RAW is not supported. These formats require a real RAW-development workflow.
-
-Animated GIFs are not transcoded by the plugin so their animation is preserved.
-
 == Changelog ==
+
+= 0.7.0 =
+* Correct eligible image extensions using the actual file type.
+* Replace per-upload PNG questions with a saved preference. The former "ask" mode keeps PNG.
+* Keep a validated, allowed source when processing fails or no smaller verified output is available. The retained image may contain private metadata.
+* Show optimization status and filename corrections separately from the native upload result.
 
 = 0.6.5 =
 * WordPress.org manual-review packaging fix: removed the internal `CHECKSUMS.sha256` manifest from the production plugin archive because it is not a permitted/necessary runtime plugin file.
