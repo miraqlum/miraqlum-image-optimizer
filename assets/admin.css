@@ -1,0 +1,44 @@
+.mqio-wrap .mqio-status {
+    max-width: 1000px;
+    margin: 16px 0 24px;
+    padding: 12px 14px;
+    background: #fff;
+    border: 1px solid #dcdcde;
+    border-left-width: 4px;
+}
+.mqio-ok { font-weight: 600; }
+.mqio-bad { font-weight: 600; }
+.mqio-note { opacity: .8; }
+
+.mqio-brand {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    max-width: 1000px;
+    margin: 14px 0 8px;
+    padding: 14px 16px;
+    background: #fff;
+    border: 1px solid #dcdcde;
+}
+.mqio-brand-logo {
+    display: block;
+    width: min(360px, 38vw);
+    height: auto;
+    max-height: 80px;
+    object-fit: contain;
+}
+.mqio-brand-copy h1 { margin: 0 0 6px; }
+.mqio-brand-meta { margin: 0; color: #50575e; }
+.mqio-legal {
+    max-width: 1000px;
+    margin: 28px 0 12px;
+    padding: 16px 18px;
+    background: #fff;
+    border: 1px solid #dcdcde;
+    border-left: 4px solid #8c8f94;
+}
+.mqio-legal h2 { margin-top: 0; }
+@media (max-width: 782px) {
+    .mqio-brand { flex-direction: column; align-items: flex-start; }
+    .mqio-brand-logo { width: min(420px, 85vw); }
+}
